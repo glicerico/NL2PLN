@@ -1,23 +1,27 @@
 import json
 import os
 import uuid
+import ast
 import urllib.error
 import urllib.request
 import dspy
 import asyncio
+from typing import List, Set, Any
+import re
 
 from pettachainer.pettachainer import PeTTaChainer
 from nl2pln import NL2PLNModule
 
-# DSPy Signature for Final Answer Generation
 class ProofToAnswer(dspy.Signature):
     """
     You are a helpful assistant. You are given a user's natural language question
     and a logical result/proof derived from a Probabilistic Logic Network (PLN) engine.
-    Your job is to answer the user's question based strictly on the logical result.
+    Your job is to answer the user's question based strictly on the logical result. 
+    If not found in the proof, you should say you don't know. Do not use any information that is not in the proof, even if it seems obvious to you. 
+    The proof may contain technical PLN terms, but try to extract a simple natural language answer for the user.
     """
     question = dspy.InputField(desc="The original question asked by the user")
-    logical_proof = dspy.InputField(desc="The raw result from the MeTTa PLN engine")
+    logical_proof = dspy.InputField(desc="The raw result from the MeTTa/PLN engine")
     answer = dspy.OutputField(desc="A natural language answer based on the proof")
 
 
@@ -38,10 +42,8 @@ class PLNRAGService:
             raise ValueError("OPENAI_API_KEY environment variable is missing")
             
         self.lm = dspy.LM(openai_model, api_key=api_key, cache=False)
-        
         dspy.configure(lm=self.lm, temperature=0.1, max_tokens=4000)
         
-        # Load Core Modules
         self.metta_handler = PeTTaChainer()
         self.training_module = NL2PLNModule()
         print(f"Loading NL2PLN module from: {module_path}")
@@ -50,7 +52,7 @@ class PLNRAGService:
         
         self.answer_gen = dspy.Predict(ProofToAnswer)
 
-    # HTTP Helpers
+    # --- HTTP Helpers ---
     def _http_json(self, method: str, url: str, payload: dict | None = None) -> dict:
         body = None if payload is None else json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(url, data=body, method=method)
@@ -108,60 +110,120 @@ class PLNRAGService:
             f"{self.qdrant_url}/collections/{self.collection_name}/points?wait=true",
             {"points": [{"id": point_id, "vector": vector, "payload": payload}]},
         )
+        
+    # REVERSE LOOKUP HELPER
+    def _get_nl_from_proof(self, proof_data: Any) -> List[str]:
+        """
+        Extracts atomic statements from the proof and finds their NL source.
+        """
+        retrieved_nl = set()
+        proof_items = []
 
+        try:
+            if isinstance(proof_data, list):
+                proof_items = [str(x) for x in proof_data]
+            elif isinstance(proof_data, str):
+                if proof_data.strip().startswith("["):
+                    proof_items = ast.literal_eval(proof_data)
+                    proof_items = [str(x) for x in proof_items]
+                else:
+                    proof_items = [proof_data]
+            else:
+                proof_items = [str(proof_data)]
+        except:
+            proof_items = [str(proof_data)]
+
+        atoms_to_search = set()
+        
+        for item_str in proof_items:
+            matches = re.findall(r'\([^()]+?\)', item_str)
+            for match in matches:
+                # Filter out metadata like (STV 1.0 1.0) or short noise
+                if "STV" in match or len(match) < 5:
+                    continue
+                atoms_to_search.add(match)
+
+        print(f"[Reverse Lookup] Searching for atoms: {atoms_to_search}")
+
+        # Search Qdrant for each specific atom
+        for atom_str in atoms_to_search:
+            try:
+                vector = self._ollama_embed(atom_str)
+                
+                # Search
+                search_payload = {"vector": vector, "limit": 1, "with_payload": True}
+                resp = self._http_json("POST", 
+                                    f"{self.qdrant_url}/collections/{self.collection_name}/points/search",
+                                    search_payload)
+                
+                results = resp.get("result", [])
+                if results:
+                    if results[0]['score'] > 0.6: 
+                        nl_sent = results[0].get("payload", {}).get("nl")
+                        if nl_sent:
+                            retrieved_nl.add(nl_sent)
+            except Exception as e:
+                print(f"Debug: Lookup failed for {atom_str}: {e}")
+
+        return list(retrieved_nl)
+
+    # INGEST
+    def _ingest_single(self, text: str):
+        context, vector = self._retrieve_context(text, top_k=5)
+        print(f"[Ingest] Converting '{text}' with {len(context)} context items.")
+        stmts = self.nl2pln(sentences=[text], context=context).pln_light
+        self._store_example(text, stmts, vector=vector)
+        for stmt in stmts:
+            self.metta_handler.add_atom(stmt)
+        return stmts
 
     async def ingest_batch(self, texts: list[str]):
-        """
-        Processes a list of sentences concurrently.
-        """
         print(f"[Batch Ingest] Processing {len(texts)} items...")
-
-        def _process_single(text):
+        def _process_wrapper(text):
             try:
-                return {
-                    "text": text,
-                    "atoms": self.ingest(text), 
-                    "status": "success"
-                }
+                atoms = self._ingest_single(text)
+                return {"text": text, "atoms": atoms, "status": "success"}
             except Exception as e:
                 print(f"Error processing '{text}': {e}")
                 return {"text": text, "error": str(e), "status": "failed"}
 
-        # Run them in parallel using asyncio
         loop = asyncio.get_running_loop()
-        tasks = [
-            loop.run_in_executor(None, _process_single, text)
-            for text in texts
-        ]
-        
+        tasks = [loop.run_in_executor(None, _process_wrapper, text) for text in texts]
         results = await asyncio.gather(*tasks)
         return results
 
+    # QUERY 
     async def query(self, question: str):
-        """
-        1. Retrieve similar past translations (context).
-        2. Translate Question -> PLN Query.
-        3. Execute Query in MeTTa.
-        4. Generate Natural Language Answer via OpenAI.
-        """
+        #Retrieve Context for Translation (Internal use only, not sent to LLM)
         context, _ = self._retrieve_context(question, top_k=5)
         
-        print(f"[Query] Translating '{question}' with {len(context)} context items.")
+        print(f"[Query] Translating '{question}'...")
         pln_queries = self.nl2pln(sentences=[question], context=context).pln_light
         
         if not pln_queries:
-            return {"answer": "I couldn't translate the query.", "proof": []}
+            return {"answer": "I couldn't translate the query.", "proof": [], "retrieved_contexts": []}
 
+        # Execute Query in MeTTa
+        print(f"[Query] Executing PLN query: {pln_queries[0]}")
         target_query = pln_queries[0]
         raw_proof = self.metta_handler.query(target_query)
-        
-        print(f"[Query] Proof found: {raw_proof}")
-        pred = self.answer_gen(question=question, logical_proof=str(raw_proof))
+        raw_proof_str = str(raw_proof)
+        print(f"[Query] Proof found: {raw_proof_str}")
+
+        retrieved_contexts = self._get_nl_from_proof(raw_proof)
+        print(f"[Query] Retrieved NL Contexts: {retrieved_contexts}")
+
+        #Generate Answer (Using ONLY Proof)
+        pred = self.answer_gen(
+            question=question, 
+            logical_proof=raw_proof_str
+        )
         
         return {
             "question": question,
             "pln_query": target_query,
-            "raw_proof": str(raw_proof),
+            "raw_proof": raw_proof_str,
+            "retrieved_contexts": retrieved_contexts, 
             "answer": pred.answer
         }
 

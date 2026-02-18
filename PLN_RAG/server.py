@@ -1,12 +1,20 @@
 import sys
 import os
+from typing import List
 
 from fastapi import FastAPI, HTTPException
-from git import List
 from pydantic import BaseModel
 from dotenv import load_dotenv
 
-from .service import PLNRAGService
+current_dir = os.path.dirname(os.path.abspath(__file__))
+if current_dir not in sys.path:
+    sys.path.append(current_dir)
+
+try:
+    from service import PLNRAGService
+except ImportError:
+    # Fallback for relative import if run differently
+    from .service import PLNRAGService
 
 load_dotenv()
 
@@ -14,18 +22,26 @@ app = FastAPI(title="NL2PLN RAG Service")
 
 MODULE_PATH = os.getenv("NL2PLN_MODULE_PATH", "src/nl2plnModuleJan2026.json")
 
-try:
-    rag_service = PLNRAGService(module_path=MODULE_PATH)
-except Exception as e:
-    print(f"CRITICAL: Could not start RAG Service. {e}")
-    rag_service = None
+rag_service = None
+
+@app.on_event("startup")
+async def startup_event():
+    global rag_service
+    try:
+        rag_service = PLNRAGService(module_path=MODULE_PATH)
+    except Exception as e:
+        print(f"CRITICAL: Could not start RAG Service. {e}")
 
 class IngestReq(BaseModel):
     texts: List[str]
 
 class QueryReq(BaseModel):
     query: str
-
+class QueryResponse(BaseModel):
+    answer: str
+    pln_query: str
+    raw_proof: str
+    retrieved_contexts: List[str]
 
 @app.post("/ingest")
 async def ingest_endpoint(req: IngestReq):
@@ -36,6 +52,7 @@ async def ingest_endpoint(req: IngestReq):
         raise HTTPException(400, "List cannot be empty")
 
     try:
+        # Await the batch process
         results = await rag_service.ingest_batch(req.texts)
         return {
             "status": "success", 
@@ -51,14 +68,13 @@ async def query_endpoint(req: QueryReq):
         raise HTTPException(500, "Service not initialized")
     
     try:
-        result = rag_service.query(req.query)
+        result = await rag_service.query(req.query)
         return result
     except Exception as e:
         raise HTTPException(500, str(e))
 
 @app.delete("/reset")
 async def reset_endpoint():
-    """Clears the Vector DB history"""
     if rag_service:
         rag_service.reset_db()
     return {"status": "reset complete"}
