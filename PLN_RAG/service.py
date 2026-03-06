@@ -6,6 +6,7 @@ import urllib.error
 import urllib.request
 import dspy
 import asyncio
+import threading
 from typing import List, Set, Any
 import re
 
@@ -31,11 +32,15 @@ class PLNRAGService:
                  ollama_url: str = "http://localhost:11434/api/embeddings",
                  qdrant_url: str = "http://localhost:6333",
                  collection_name: str = "nl2pln_examples",
-                 openai_model: str = "openai/gpt-4o-mini"):
+                 openai_model: str = "openai/gpt-4o-mini",
+                 metta_file_path: str = "atomspace_storage.metta"):
         
         self.ollama_url = ollama_url
         self.qdrant_url = qdrant_url
         self.collection_name = collection_name
+        self.metta_file_path = metta_file_path
+        self._file_lock = threading.Lock()
+
         
         api_key = os.getenv("OPENAI_API_KEY")
         if not api_key:
@@ -45,6 +50,15 @@ class PLNRAGService:
         dspy.configure(lm=self.lm, temperature=0.1, max_tokens=4000)
         
         self.metta_handler = PeTTaChainer()
+
+        if os.path.exists(self.metta_file_path):
+            print(f"Loading existing AtomSpace from {self.metta_file_path}...")
+            with open(self.metta_file_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    clean_line = line.strip()
+                    if clean_line:
+                        self.metta_handler.add_atom(clean_line)
+
         self.training_module = NL2PLNModule()
         print(f"Loading NL2PLN module from: {module_path}")
         self.training_module.load(module_path)
@@ -98,6 +112,7 @@ class PLNRAGService:
             pln = payload.get("pln", [])
             if isinstance(pln, list):
                 context.extend(pln)
+                print(f"Retrieved context for '{sentence}': {pln}")
         return context, vector
 
     def _store_example(self, sentence: str, pln: list[str], vector: list[float]) -> None:
@@ -173,8 +188,15 @@ class PLNRAGService:
         print(f"[Ingest] Converting '{text}' with {len(context)} context items.")
         stmts = self.nl2pln(sentences=[text], context=context).pln_light
         self._store_example(text, stmts, vector=vector)
-        for stmt in stmts:
-            self.metta_handler.add_atom(stmt)
+        with self._file_lock:
+            with open(self.metta_file_path, "a", encoding="utf-8") as f:
+                for stmt in stmts:
+                    # Clean up any newlines in the statement to keep it strictly line-by-line
+                    clean_stmt = " ".join(stmt.split()) 
+                    
+                    self.metta_handler.add_atom(clean_stmt)
+                    f.write(clean_stmt + "\n")
+                    
         return stmts
 
     async def ingest_batch(self, texts: list[str]):

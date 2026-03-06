@@ -21,6 +21,7 @@ load_dotenv()
 app = FastAPI(title="NL2PLN RAG Service")
 
 MODULE_PATH = os.getenv("NL2PLN_MODULE_PATH", "src/nl2plnModuleJan2026.json")
+METTA_FILE_PATH = os.getenv("METTA_FILE_PATH", "atomspace_storage.metta")
 
 rag_service = None
 
@@ -28,7 +29,7 @@ rag_service = None
 async def startup_event():
     global rag_service
     try:
-        rag_service = PLNRAGService(module_path=MODULE_PATH)
+        rag_service = PLNRAGService(module_path=MODULE_PATH, metta_file_path=METTA_FILE_PATH)
     except Exception as e:
         print(f"CRITICAL: Could not start RAG Service. {e}")
 
