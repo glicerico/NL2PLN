@@ -92,6 +92,19 @@ If you added SWI-Prolog to your PATH during installation, usually no extra steps
 
 ## 3. Usage
 
+### Prerequisites: API Keys
+Both examples use OpenRouter to access the Language Model (Google Gemini). You must set your OpenRouter API key as an environment variable before running the scripts:
+
+#### 🐧 Linux / 🍎 macOS
+```bash
+export OPENROUTER_API_KEY="your-api-key-here"
+```
+
+#### 🪟 Windows (PowerShell)
+```powershell
+$env:OPENROUTER_API_KEY="your-api-key-here"
+```
+
 ### Basic Example
 Run the standard translation model:
 ```bash
