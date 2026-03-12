@@ -31,10 +31,10 @@ def ollama_embed(text: str) -> list[float]:
 def qdrant_ensure_collection(vector_size: int) -> None:
     try:
         http_json("GET", f"{QDRANT_URL}/collections/{QDRANT_COLLECTION}")
+        return
     except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            return
-        raise
+        if exc.code != 404:
+            raise
     http_json(
         "PUT",
         f"{QDRANT_URL}/collections/{QDRANT_COLLECTION}",
@@ -113,6 +113,14 @@ except urllib.error.HTTPError as exc:
         raise
 
 # Notes:
-# - This example embeds the NL sentence, stores nl -> pln in Qdrant, and retrieves
-#   top-k PLN translations as context for consistency on every NL2PLN call.
-# - Requires a local Ollama server with an embedding model and a local Qdrant instance.
+# 1. This example embeds the NL sentence, stores nl -> pln in Qdrant, and retrieves
+#    top-k PLN translations as context for consistency on every NL2PLN call.
+#    Since language models can be inconsistent (e.g., using `type` vs `Inheritance` across runs),
+#    the context informs the LLM to reuse exact predicates from previous translations.
+# 2. It demonstrates automated inference using MeTTa (via PeTTaChainer).
+#    - "Fido is a dog." -> `(: statement1 (type Fido dog) ...)`
+#    - "Dogs are Animals." -> `(: rule1 (Implication (type $x dog) ...)`
+#    By querying "What is Fido?" (`(: $prf (type Fido $y) $tv)`), the inference engine correctly
+#    applies the implication rule to reason that Fido is an animal, returning both statements.
+# 3. Requires a local Ollama server with an embedding model and a local Qdrant instance
+#    running via docker to execute.
