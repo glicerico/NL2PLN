@@ -32,6 +32,15 @@ for pln_query in pln_querys:
     print(f"Query: {pln_query} Result:")
     print(metta_handler.query(pln_query))
 
-#Notes:
-#For larger systems we should provide a context here of sentnences and their pln representation using the same or similar concepts
-#Retrived from the knowledge base using Embeddings or similar. This ensures that the representations stay consistent making the reasoning simpler.
+# Notes:
+# 1. This script is a basic example translating natural language to PLN and reasoning over it.
+#    - "Fido is a dog." -> `(: statement1 (type Fido dog) ...)`
+#    - "Dogs are Animals." -> `(: rule1 (Implication (type $x dog) ...)`
+#    These are loaded into a MeTTa inference engine (`PeTTaChainer`).
+# 2. When asking "What is Fido?" (`(: $prf (type Fido $y) $tv)`), the engine correctly
+#    infers a new fact that Fido is an animal using the implication rule.
+#
+# 3. For larger systems we should provide a context here of sentences and their pln representation
+#    using the same or similar concepts. Retrieved from the knowledge base using Embeddings or similar.
+#    This ensures that the representations stay consistent making the reasoning simpler.
+#    See `usage_example_with_context.py` for a working example using Qdrant & Ollama embeddings.
